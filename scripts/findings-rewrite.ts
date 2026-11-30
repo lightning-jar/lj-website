@@ -5,8 +5,9 @@
 // a headless Claude run (agents write; the harness stays deterministic)
 // and every candidate passes mechanical gates before it may touch the
 // CMS: no em/en dashes, no ai-writing-tells hits, length bounds, a
-// Receipt line, canonical tags only. A stub that fails its gates twice
-// stays raw (banner intact) and is reported, never force-published.
+// Receipt line, canonical tags only. A stub that fails its gates on
+// every attempt (three: the first and two corrections) stays raw
+// (banner intact) and is reported, never force-published.
 //
 // Exit codes: 0 = done (stdout JSON says how many rewritten vs left
 // raw), 1 = hard setup error. Consumes ops/last-stubs.json written by
@@ -21,6 +22,10 @@ const OPS = join(REPO, "ops");
 const PROMPT_PATH = join(OPS, "prompts/findings-writer.md");
 const TELLS_PATH = join(REPO, "docs/ai-writing-tells.grep");
 const WRITER_MODEL = "claude-sonnet-5";
+// The first attempt and two corrections. On 2026-11-30 four of 17 stubs
+// stayed raw after one correction, each a near miss (a stray "not
+// just", 338 words against 320, a missing Receipt line).
+const MAX_ATTEMPTS = 3;
 
 interface Stub {
 	articleId: string;
@@ -126,8 +131,11 @@ export async function gateViolations(
 			`tags must be 1 to 4 canonical tags (bad: ${badTags.join(", ") || "none supplied"})`,
 		);
 	}
-	// ai-writing-tells scan via the house pattern file
-	const proc = Bun.spawn(["grep", "-Ei", "-f", TELLS_PATH], {
+	// ai-writing-tells scan via the house pattern file. -o prints the
+	// matched phrase alone: without it grep prints the whole line, which
+	// in prose is the whole paragraph, and the writer could not tell
+	// which words to change.
+	const proc = Bun.spawn(["grep", "-oEi", "-f", TELLS_PATH], {
 		stdin: new Blob([everything]),
 		stdout: "pipe",
 		stderr: "ignore",
@@ -135,8 +143,12 @@ export async function gateViolations(
 	const hits = (await new Response(proc.stdout).text()).trim();
 	await proc.exited;
 	if (hits) {
+		const phrases = [...new Set(hits.split("\n").map((h) => h.trim()))];
 		violations.push(
-			`ai-writing-tells scan hits: ${hits.split("\n").slice(0, 3).join(" | ")}`,
+			`ai-writing-tells scan hits, remove these phrases: ${phrases
+				.slice(0, 5)
+				.map((h) => `"${h}"`)
+				.join(", ")}`,
 		);
 	}
 	return violations;
@@ -221,7 +233,11 @@ async function main() {
 		try {
 			let out = await runWriter(buildPrompt(basePrompt, stub, tagNames));
 			let violations = await gateViolations(out, canonical);
-			if (violations.length) {
+			for (
+				let attempt = 2;
+				attempt <= MAX_ATTEMPTS && violations.length;
+				attempt++
+			) {
 				out = await runWriter(
 					buildPrompt(basePrompt, stub, tagNames, violations),
 				);

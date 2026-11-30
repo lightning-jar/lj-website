@@ -154,6 +154,20 @@ export function parseFeedTitles(atomXml: string): string[] {
 	);
 }
 
+/**
+ * The highest "No. N: ..." among the feed's titles, 0 when there is
+ * none. The draft stage numbers new stubs above it, so a stale local
+ * counter cannot reuse a published number.
+ */
+export function maxFindingNumber(titles: string[]): number {
+	let max = 0;
+	for (const title of titles) {
+		const n = Number(title.match(/^No\. (\d+):/)?.[1] ?? 0);
+		if (n > max) max = n;
+	}
+	return max;
+}
+
 interface SweepState {
 	claimsBySource: Record<string, string[]>;
 	sweptAt: string;
@@ -189,14 +203,22 @@ async function main() {
 
 	// Published-side context (best effort; the sweep's verdict is purely
 	// source-side so a feed outage cannot invent or hide candidates).
-	let published: { count: number; sample: string[] } | null = null;
+	let published: {
+		count: number;
+		maxNumber: number;
+		sample: string[];
+	} | null = null;
 	try {
 		const res = await fetch(FEED_URL, {
 			signal: AbortSignal.timeout(15_000),
 		});
 		if (res.ok) {
 			const titles = parseFeedTitles(await res.text());
-			published = { count: titles.length, sample: titles.slice(0, 3) };
+			published = {
+				count: titles.length,
+				maxNumber: maxFindingNumber(titles),
+				sample: titles.slice(0, 3),
+			};
 		}
 	} catch {
 		// decorative only

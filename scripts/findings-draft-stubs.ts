@@ -10,10 +10,21 @@
 // Writes go through replicator's stateless MCP endpoint
 // (`tools/call` JSON-RPC) using a Bearer org agent key with blog
 // scope. Numbering is tracked locally (ops/findings-numbering.json,
-// gitignored) because drafts are invisible to the public read API.
+// gitignored) and checked against the CMS before each run: the next
+// number clears the highest published number (from the sweep's report)
+// and every draft's number (read through the same endpoint).
+//
+// One stub failing does not stop the run, and the number counter and
+// the stub list (ops/last-stubs.json, the rewrite stage's input) are
+// saved after every stub. On 2026-11-23 a slug collision on the 21st
+// stub killed the run before either was written: the rewrite stage
+// never saw the 20 stubs before it, and the next run reused their
+// numbers.
 //
 // Exit codes: 0 = created stubs (count on stdout) or nothing to do,
-// 1 = probe/setup error (missing key, MCP failure).
+// including a run where some stubs failed and others were created (the
+// failures are on stdout and in ops/last-stubs-failed.json),
+// 1 = probe/setup error (missing key, MCP failure) or every stub failed.
 //
 // Usage: bun run scripts/findings-draft-stubs.ts [--dry-run]
 //        [--report <path>] [--numbering <path>]
@@ -210,6 +221,35 @@ export function slugFromClaim(claim: string): string {
 	return words.slice(0, 5).join("-") || "finding";
 }
 
+/**
+ * A slug nothing else holds. `slugFromClaim` keeps a claim's first five
+ * words, so two claims with the same opening share a slug and the CMS
+ * refuses the second. The entry's number, which is unique, breaks the tie.
+ */
+export function uniqueSlug(
+	base: string,
+	taken: ReadonlySet<string>,
+	number: number,
+): string {
+	return taken.has(base) ? `${base}-${number}` : base;
+}
+
+/**
+ * The number to give the next stub: the local counter, unless a number
+ * already in the CMS is at or past it. Anything that is not a whole
+ * positive number is ignored.
+ */
+export function nextFreeNumber(
+	localNext: number,
+	inUse: Iterable<number>,
+): number {
+	let next = localNext;
+	for (const n of inUse) {
+		if (Number.isInteger(n) && n > 0 && n >= next) next = n + 1;
+	}
+	return next;
+}
+
 /** First sentence after the claim (or the claim itself), ~180 chars. */
 export function descriptionFrom(entry: SourceEntry): string {
 	const afterClaim = entry.block
@@ -331,6 +371,36 @@ async function assertBlogScope(): Promise<void> {
 	);
 }
 
+/**
+ * The numbers and slugs the Findings blog's drafts already hold. The
+ * list call returns neither frontmatter nor more than 50 rows, so each
+ * draft is read in turn; `full` says the list was cut off.
+ */
+export async function draftsInCms(): Promise<{
+	numbers: number[];
+	slugs: string[];
+	full: boolean;
+}> {
+	const LIMIT = 50;
+	const list = (await mcpCall("article_list", {
+		blogId: FINDINGS_BLOG_ID,
+		status: "draft",
+		limit: LIMIT,
+	})) as { articles?: { id: string; slug?: string }[] };
+	const articles = list.articles ?? [];
+	const numbers: number[] = [];
+	const slugs: string[] = [];
+	for (const article of articles) {
+		if (article.slug) slugs.push(article.slug);
+		const got = (await mcpCall("article_get", { articleId: article.id })) as {
+			frontmatter?: { number?: unknown };
+		};
+		const n = Number(got.frontmatter?.number);
+		if (Number.isInteger(n) && n > 0) numbers.push(n);
+	}
+	return { numbers, slugs, full: articles.length >= LIMIT };
+}
+
 // --- main -------------------------------------------------------------
 
 async function main() {
@@ -352,6 +422,7 @@ async function main() {
 	}
 	const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
 		newBySource: Record<string, string[]>;
+		published?: { maxNumber?: number } | null;
 	};
 	const newTotal = Object.values(report.newBySource).reduce(
 		(n, l) => n + l.length,
@@ -370,8 +441,48 @@ async function main() {
 
 	if (!dryRun) await assertBlogScope();
 
+	// Numbers and slugs already in use. Best effort: a failed lookup
+	// leaves the local counter as it is and says so, because a collision
+	// can be renumbered by hand and a skipped week of drafts cannot.
+	const takenSlugs = new Set<string>();
+	const notes: string[] = [];
+	const inUse: number[] = [report.published?.maxNumber ?? 0];
+	if (!dryRun) {
+		try {
+			const drafts = await draftsInCms();
+			inUse.push(...drafts.numbers);
+			for (const slug of drafts.slugs) takenSlugs.add(slug);
+			if (drafts.full) {
+				notes.push(
+					"50 or more drafts in the Findings blog: only the first 50 were checked for numbers and slugs",
+				);
+			}
+		} catch (e) {
+			notes.push(
+				`could not read the drafts' numbers, numbering from the local counter alone: ${String(e).slice(0, 160)}`,
+			);
+		}
+	}
+	const startedAt = numbering.next;
+	numbering.next = nextFreeNumber(numbering.next, inUse);
+	if (numbering.next !== startedAt) {
+		notes.push(
+			`local counter said ${startedAt}, the CMS already holds up to ${numbering.next - 1}: numbering from ${numbering.next}`,
+		);
+	}
+
 	const created: { number: number; title: string; previewUrl?: string }[] = [];
+	const failed: { title: string; reason: string }[] = [];
 	const stubRecords: Record<string, unknown>[] = [];
+	// Written after every stub, so a run that dies partway leaves the
+	// counter and the rewrite stage's input matching what is in the CMS.
+	const saveState = () => {
+		writeFileSync(numberingPath, JSON.stringify(numbering, null, "\t"));
+		writeFileSync(
+			join(OPS, "last-stubs.json"),
+			JSON.stringify(stubRecords, null, "\t"),
+		);
+	};
 	for (const [sourceName, claims] of Object.entries(report.newBySource)) {
 		if (claims.length === 0) continue;
 		const meta = SOURCE_META[sourceName];
@@ -394,7 +505,7 @@ async function main() {
 			const title = entry.claim.replace(/\.$/, "");
 			const frontmatter = {
 				title,
-				slug: slugFromClaim(entry.claim),
+				slug: uniqueSlug(slugFromClaim(entry.claim), takenSlugs, number),
 				description: descriptionFrom(entry),
 				number,
 				area,
@@ -413,48 +524,84 @@ async function main() {
 				`Source: ${sourceName} (${meta.path.split("/projects/")[1]})`,
 			].join("\n");
 
+			takenSlugs.add(frontmatter.slug);
 			if (dryRun) {
 				console.error(`[dry-run] would create No. ${number}: ${title}`);
 				created.push({ number, title });
-			} else {
-				const res = (await mcpCall("article_create", {
+				numbering.next = number + 1;
+				continue;
+			}
+			// One stub failing must not take the rest of the run with it.
+			let res: { articleId: string; slug?: string; draftPreviewUrl?: string };
+			try {
+				res = (await mcpCall("article_create", {
 					blogId: FINDINGS_BLOG_ID,
 					title,
 					frontmatter,
 					markdown,
-				})) as { articleId: string; draftPreviewUrl?: string };
-				await mcpCall("article_update", {
-					articleId: res.articleId,
-					slug: frontmatter.slug,
-				});
-				created.push({ number, title, previewUrl: res.draftPreviewUrl });
-				// handoff for the rewrite stage (findings-rewrite.ts)
-				stubRecords.push({
-					articleId: res.articleId,
-					claim: entry.claim,
-					block: entry.block,
-					source: sourceName,
-					number,
-					area,
-					project: meta.project,
-					verified: frontmatter.verified,
-					slug: frontmatter.slug,
-				});
+				})) as typeof res;
+			} catch (e) {
+				failed.push({ title, reason: String(e).slice(0, 300) });
+				console.error(`could not create a stub for: ${title}: ${e}`);
+				continue;
 			}
+			// The article exists from here on, so its number is spent
+			// whatever happens to the slug.
 			numbering.next = number + 1;
+			// The CMS derives a long slug from the title; ask for the short
+			// one. A refusal (the slug is held by an article the lookup
+			// above could not see, a published one for instance) gets one
+			// more try with the number appended, and after that the stub
+			// keeps the slug the CMS gave it.
+			let slug = frontmatter.slug;
+			try {
+				await mcpCall("article_update", { articleId: res.articleId, slug });
+			} catch {
+				slug = `${frontmatter.slug}-${number}`;
+				try {
+					await mcpCall("article_update", { articleId: res.articleId, slug });
+				} catch (e) {
+					slug = res.slug ?? slug;
+					notes.push(
+						`No. ${number} kept the CMS's own slug: ${String(e).slice(0, 160)}`,
+					);
+				}
+			}
+			takenSlugs.add(slug);
+			created.push({ number, title, previewUrl: res.draftPreviewUrl });
+			// handoff for the rewrite stage (findings-rewrite.ts)
+			stubRecords.push({
+				articleId: res.articleId,
+				claim: entry.claim,
+				block: entry.block,
+				source: sourceName,
+				number,
+				area,
+				project: meta.project,
+				verified: frontmatter.verified,
+				slug,
+			});
+			saveState();
 		}
 	}
 
 	if (!dryRun) {
-		writeFileSync(numberingPath, JSON.stringify(numbering, null, "\t"));
+		saveState();
 		writeFileSync(
-			join(OPS, "last-stubs.json"),
-			JSON.stringify(stubRecords, null, "\t"),
+			join(OPS, "last-stubs-failed.json"),
+			JSON.stringify(failed, null, "\t"),
 		);
 	}
 	console.log(
-		JSON.stringify({ created: created.length, stubs: created }, null, 2),
+		JSON.stringify(
+			{ created: created.length, stubs: created, failed, notes },
+			null,
+			2,
+		),
 	);
+	// Some created: the rewrite stage should run on them. None created
+	// and some failed: the stage failed.
+	if (failed.length > 0 && created.length === 0) process.exit(1);
 }
 
 if (import.meta.main) {
