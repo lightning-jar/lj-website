@@ -256,6 +256,17 @@ Anything larger (features, dependency changes, refactors) goes through a PR.
 
 **A fourth CI job, `fallow audit`, is advisory.** On a pull request it runs Fallow over the changed files and shows what it finds in the job's log; it never fails the run. The gates are typecheck, biome and vitest.
 
+**Vercel CI pilot (beta, since 2026-12-02), not a gate.** The same three
+checks also run on Vercel CI, alongside GitHub Actions, to see whether it
+can replace them. Turborepo (`turbo.json`, tasks tagged `ci`) runs the
+`typecheck`, `lint:ci` and `test:ci` scripts, which mirror the jobs in
+`ci.yml` and set `SKIP_VARLOCK=1` themselves. Run them locally with
+`bunx turbo run typecheck lint:ci test:ci`. Fallow stays on GitHub only (it
+needs the base branch and full history); builds stay on Vercel's normal
+deploy. GitHub Actions remains the required check: do not add Vercel CI to
+the ruleset, or remove `ci.yml`, until the pilot is judged. Runs:
+`vercel ci list --branch <branch> --scope lightning-jar`.
+
 **CI has no secrets.** `.github/workflows/ci.yml` sets `SKIP_VARLOCK=1`,
 which drops the varlock Vite plugin (`vite.config.ts`, the same switch as
 stem-shovel), and runs `svelte-kit sync && svelte-check` rather than
