@@ -39,3 +39,6 @@ coverage
 # Playwright (a11y audit)
 /test-results
 /playwright-report
+
+# Turborepo (Vercel CI)
+.turbo
