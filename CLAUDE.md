@@ -264,8 +264,11 @@ can replace them. Turborepo (`turbo.json`, tasks tagged `ci`) runs the
 `bunx turbo run typecheck lint:ci test:ci`. Fallow stays on GitHub only (it
 needs the base branch and full history); builds stay on Vercel's normal
 deploy. GitHub Actions remains the required check: do not add Vercel CI to
-the ruleset, or remove `ci.yml`, until the pilot is judged. Runs:
-`vercel ci list --branch <branch> --scope lightning-jar`.
+the ruleset, or remove `ci.yml`, until the pilot is judged (review around
+2026-12-16). **`docs/vercel-ci-pilot.md` has the setup, results, findings
+and the decision to make; add notable runs there.** `vercel ci` commands
+fail in this checkout (the proxy remote is not GitHub to the CLI); that
+document shows the workaround.
 
 **CI has no secrets.** `.github/workflows/ci.yml` sets `SKIP_VARLOCK=1`,
 which drops the varlock Vite plugin (`vite.config.ts`, the same switch as

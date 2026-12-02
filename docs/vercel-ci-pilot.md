@@ -1,0 +1,156 @@
+# Vercel CI pilot
+
+Started 2026-12-02, during a GitHub Actions outage. lj-website is the first
+Lightning Jar repository on [Vercel CI](https://vercel.com/docs/ci) (beta).
+The question is whether it can replace GitHub Actions for the checks that
+run on every push and pull request. Set up in PR #17.
+
+**Status: running alongside GitHub Actions, not a required check.**
+`.github/workflows/ci.yml` and the `project-production` ruleset are
+unchanged. Review the pilot around **2026-12-16** (see "Deciding" below).
+
+## What runs
+
+Vercel CI runs [Turborepo](https://turborepo.dev) tasks tagged `ci`. The
+repository has no other use for Turborepo; it was added only for this.
+
+| Turborepo task | Script in `package.json` | Same as the `ci.yml` job |
+|---|---|---|
+| `typecheck` | `SKIP_VARLOCK=1 svelte-kit sync && SKIP_VARLOCK=1 svelte-check --tsconfig ./tsconfig.json --threshold error` | typecheck |
+| `lint:ci` | `biome ci .` | biome |
+| `test:ci` | `SKIP_VARLOCK=1 svelte-kit sync && SKIP_VARLOCK=1 vitest run` | vitest |
+
+- `turbo.json` (root) lists the three tasks, each with `"tags": ["ci"]` and
+  `"outputs": []`, and the default inputs (every tracked file).
+- `turbo` is pinned to 2.11.13 in `devDependencies`. Vercel CI needs 2.11.7
+  or later; 2.11.13 was the newest release past `bunfig.toml`'s 7-day
+  cooldown. Raise it like any other pin.
+- `package.json` declares `"packageManager": "bun@1.4.5"` for Turborepo.
+- The scripts set `SKIP_VARLOCK=1` themselves, because Vercel CI has no
+  1Password and nothing else sets it. `svelte-kit sync` loads
+  `vite.config.ts`, which would otherwise import varlock and fail.
+- There is no `ci` key in `vercel.json` or `vercel.ts`. None was needed:
+  Vercel CI's default install found Bun and ran `bun install` by itself.
+  (`@vercel/config` 0.14.1, which `vercel.ts` uses, has no `ci` type anyway.)
+- Run them locally exactly as Vercel CI does:
+  `bunx turbo run typecheck lint:ci test:ci`.
+
+### Left out, and why
+
+- **fallow audit**: advisory, and it needs the pull request's base branch and
+  full git history. Vercel CI documents neither the clone depth nor a
+  base-branch variable. It stays on GitHub Actions.
+- **build**: needs 1Password, and Vercel's normal deploy builds every push.
+- **`test:a11y` (axe)**: needs a server with CMS content. Vercel CI can make
+  a task wait for the commit's preview deployment (`<package>#deployment`)
+  and pass its URL and an OIDC token, but Turborepo's single-package mode
+  does not support package tasks, so this is untested. It was the most
+  interesting reason to try Vercel CI; see "Open questions".
+- **`check` / `test`**: their `varlock codegen` or the varlock plugin needs
+  1Password. `typecheck` and `test:ci` are the secret-free equivalents.
+
+## How it was switched on
+
+Vercel CI is enabled per GitHub repository on the Lightning Jar team
+(`lightning-jar/lj-website`, enabled 2026-12-02). `vercel ci enable` cannot
+do it from this VM: the remote is the exe.dev proxy
+(`github.int.exe.xyz`), and the CLI answers `git_repository_required`. The
+repository-settings API does it instead:
+
+```bash
+Q="/v1/vercel-ci/repository-settings?provider=github&organizationId=lightning-jar&repository=lj-website"
+vercel api "$Q" --scope lightning-jar --raw                    # read: enabled when ciEnabledAt is set
+printf '%s\n' '{"ciEnabled":true}' | vercel api "$Q" --scope lightning-jar --method PATCH --input - --raw
+```
+
+To switch it off, send `{"ciEnabled":false}` the same way. Vercel CI must
+be enabled before the branch that adds `turbo.json` is pushed, because the
+push starts the first run.
+
+## Reading runs from this VM
+
+Every `vercel ci` subcommand (`list`, `inspect`, `logs`, `rerun`) refuses
+to work in a checkout whose remote is the proxy. Give it a throwaway
+directory whose `origin` is the real GitHub URL; nothing is fetched or
+pushed from it:
+
+```bash
+d=$(mktemp -d) && git -C "$d" init -q \
+  && git -C "$d" remote add origin https://github.com/lightning-jar/lj-website.git
+vercel ci list --cwd "$d" --branch production --scope lightning-jar
+vercel ci inspect <run-id> --cwd "$d" --scope lightning-jar --json
+vercel ci logs <run-id> --cwd "$d" --scope lightning-jar --failed
+```
+
+On a pull request, the "Vercel CI" check links to the run, and
+`gh pr checks <n>` lists it.
+
+## Results so far
+
+| Date | Branch | Commit | Result | Wall time (Turborepo) | typecheck / lint:ci / test:ci |
+|---|---|---|---|---|---|
+| 2026-12-02 | `ci/vercel-ci` (PR #17) | `f22f2a4` | passed | 13.9 s | 12.8 / 3.9 / 9.8 s |
+| 2026-12-02 | `production` | `5824a4d` | passed | 18.3 s | 17.6 / 2.5 / 12.7 s |
+| 2026-12-02 | `dev` | `5824a4d` | passed | 25.2 s | 18.0 / 2.6 / 12.3 s |
+
+The same results as GitHub Actions: svelte-check 0 errors and 0 warnings,
+Biome 420 files with no errors, Vitest 447 passed and 1 skipped (the
+findings-sweep test that reads `~/projects/stem-shovel/FINDINGS.md`, which
+only exists on the dev VM; GitHub Actions skips it too).
+
+Wall time counts only the tasks, not the install before them. Runs are
+billed per CPU-minute: three 2-CPU tasks of about 15 seconds each plus a
+4-CPU install, roughly 1 to 2 cents a run on Pro at $0.0035 per CPU-minute
+(an estimate, not a billed figure).
+
+## Findings
+
+- **Bun works with no configuration.** The docs do not list Bun in the
+  image, but the default install and the tasks both had it.
+- **The Vercel CLI cannot see repositories cloned through the exe.dev proxy**
+  (above). Every repository on this VM has that remote.
+- **Runs can start late, and one push of two merges got one run for the
+  wrong commit.** #15 and #17 were merged into `production` 30 seconds
+  apart. Vercel CI first made a run for #15's merge commit (`ed1e342`),
+  which has no `turbo.json`, and skipped it ("no_jobs_resolved"); the run
+  for `5824a4d` started 3 minutes after the merge. GitHub Actions, in the
+  middle of its outage, started its run for the same commit 10½ minutes
+  after the merge.
+- **Vercel CI kept reporting on pull requests while GitHub Actions did
+  not.** PR #17 had a passing Vercel CI check before any GitHub Actions job
+  reported. It does not make the repository independent of GitHub: runs
+  start from a `git push` to GitHub, and GitHub posts the check.
+- **Fork pull requests do not run until a team member approves them.**
+
+## Open questions
+
+- Can a task wait for the preview deployment in a single-package
+  repository, so `test:a11y` runs against the preview? (Would need
+  workspaces, or a documented single-package form of `#deployment`.)
+- What clone depth do tasks get, and is the base branch available? That
+  decides whether fallow can move.
+- Does a run ever fail or stall for reasons unrelated to the code? Record
+  any such run in "Results so far".
+- What does a month of runs cost? Compare the team's Vercel usage page
+  with the estimate above.
+
+## Deciding (around 2026-12-16)
+
+Keep both running until then, and add each notable run to "Results so far".
+Then choose one:
+
+1. **Adopt**: Vercel CI has never disagreed with GitHub Actions and has not
+   failed for its own reasons. Add "Vercel CI" to the `project-production`
+   ruleset, check that the weekly deps-update auto-merge
+   (`scripts/deps-update.ts`) waits for it, then remove the typecheck, biome
+   and vitest jobs from `ci.yml`, keeping fallow there.
+2. **Keep both**: useful as a second signal during GitHub outages, at the
+   cost of a few cents a run.
+3. **Remove**: switch it off (`{"ciEnabled":false}` above), then delete
+   `turbo.json`, the `turbo` devDependency, `packageManager`, the three
+   scripts, `.turbo` in `.gitignore`, this document and the pilot paragraph
+   in `CLAUDE.md`, in one pull request.
+
+Other repositories are candidates only after this one is decided. Scheduled
+jobs, releases and npm publishing cannot move: Vercel CI has no schedule,
+manual or tag trigger.
