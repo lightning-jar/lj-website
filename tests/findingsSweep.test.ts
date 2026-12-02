@@ -4,13 +4,16 @@ import {
 	areaFor,
 	descriptionFrom,
 	extractEntries,
+	nextFreeNumber,
 	SOURCE_META,
 	slugFromClaim,
+	uniqueSlug,
 } from "../scripts/findings-draft-stubs";
 import {
 	diffClaims,
 	extractClaims,
 	isClaimLike,
+	maxFindingNumber,
 	parseFeedTitles,
 	SOURCES,
 } from "../scripts/findings-sweep";
@@ -184,6 +187,73 @@ describe("findings draft stubs", () => {
 		expect(slugFromClaim(entries[0].claim)).toBe("analysernode-downmixes-mono");
 		expect(descriptionFrom(entries[0])).toBe(
 			"For anything that needs the channels apart, split first (`#readLoudness`, D3).",
+		);
+	});
+});
+
+// The 2026-11-23 run died on its 21st stub: two claims that both begin
+// "A bar cut by a time signature" shortened to one slug, the CMS refused
+// the second, and the script, which saved its state only at the end,
+// lost the number counter and the stub list. The next run then numbered
+// from 87 again. These pin the pieces that prevent each half of that.
+describe("findings draft stubs: slugs and numbers that cannot collide", () => {
+	test("two claims with the same opening words get different slugs", () => {
+		const taken = new Set<string>();
+		const first = uniqueSlug(
+			slugFromClaim(
+				"A bar cut by a time signature is written in a rounded meter",
+			),
+			taken,
+			97,
+		);
+		taken.add(first);
+		const second = uniqueSlug(
+			slugFromClaim(
+				"A bar cut by a time signature can have thousands of beats",
+			),
+			taken,
+			107,
+		);
+		expect(first).toBe("bar-cut-by-time-signature");
+		expect(second).toBe("bar-cut-by-time-signature-107");
+	});
+
+	test("a slug nobody has taken is left as it is", () => {
+		expect(
+			uniqueSlug("analysernode-downmixes-mono", new Set(["other"]), 5),
+		).toBe("analysernode-downmixes-mono");
+	});
+
+	test("the next number clears every number already in the CMS", () => {
+		// the local counter is behind: drafts already hold 87 to 107
+		expect(nextFreeNumber(87, [78, 86, 107, 95])).toBe(108);
+	});
+
+	test("the local counter wins when it is already ahead", () => {
+		expect(nextFreeNumber(115, [78, 86, 114])).toBe(115);
+		expect(nextFreeNumber(29, [])).toBe(29);
+	});
+
+	test("values that are not whole positive numbers are ignored", () => {
+		expect(nextFreeNumber(10, [Number.NaN, -3, 4.5, 12])).toBe(13);
+	});
+});
+
+describe("findings sweep: the highest published number", () => {
+	test("reads the highest No. out of the feed's titles", () => {
+		expect(
+			maxFindingNumber([
+				"No. 86: Mid/side was the best arm, 75/76 = 98.7%",
+				"No. 85: Do not HPSS",
+				"No. 9: An older entry",
+			]),
+		).toBe(86);
+	});
+
+	test("titles without a number give zero", () => {
+		expect(maxFindingNumber([])).toBe(0);
+		expect(maxFindingNumber(["Findings", "A title with No. 5 inside it"])).toBe(
+			0,
 		);
 	});
 });
