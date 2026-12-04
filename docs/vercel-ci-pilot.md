@@ -92,11 +92,45 @@ On a pull request, the "Vercel CI" check links to the run, and
 | 2026-12-02 | `ci/vercel-ci` (PR #17) | `f22f2a4` | passed | 13.9 s | 12.8 / 3.9 / 9.8 s |
 | 2026-12-02 | `production` | `5824a4d` | passed | 18.3 s | 17.6 / 2.5 / 12.7 s |
 | 2026-12-02 | `dev` | `5824a4d` | passed | 25.2 s | 18.0 / 2.6 / 12.3 s |
+| 2026-12-02 | `docs/vercel-ci-pilot` (PR #18) | `bf0bbe8` | passed | | |
+| 2026-12-02 | `production` and `dev` | `cd85616` | passed | | |
+| 2026-12-04 | `test/ci-failure-probe` (PR #19) | `b97c6e7` | **failed, as intended** | 13.9 s | 12.6 / 2.5 / 11.6 s, all failed |
 
 The same results as GitHub Actions: svelte-check 0 errors and 0 warnings,
 Biome 420 files with no errors, Vitest 447 passed and 1 skipped (the
 findings-sweep test that reads `~/projects/stem-shovel/FINDINGS.md`, which
 only exists on the dev VM; GitHub Actions skips it too).
+
+### Failure test (2026-12-04)
+
+Passing runs alone prove little: a CI that ran nothing and reported success
+would look the same. So PR #19 (draft, closed, branch deleted) broke each
+check on purpose, each in its own file: a type error
+(`src/lib/utils/ciProbeType.ts`), a Biome `noDebugger` error
+(`src/lib/utils/ciProbeLint.ts`) and a failing test (`tests/ciProbe.test.ts`).
+
+| Check | GitHub Actions | Vercel CI |
+|---|---|---|
+| typecheck | failed: `Type 'string' is not assignable to type 'number'` | the same error, file and line |
+| biome | failed: `noDebugger` at `ciProbeLint.ts:3:2` | the same |
+| vitest | failed: `expected 2 to be 3` | the same |
+
+- **Vercel CI ran all three tasks to the end** and reported each failure;
+  one failing task does not cancel the others.
+- **It marks the pull request failed as soon as the first task fails**
+  ("1 task failed, 2 tasks pending"), then updates the check to "3 tasks
+  failed" when the rest finish.
+- **Timing, with GitHub healthy:** pushed 14:40:33 UTC. The Vercel CI run
+  was created a second later, its tasks started at 14:40:51 and it finished
+  at 14:41:05. The GitHub Actions jobs finished between 14:40:49 and
+  14:40:54, a little sooner. Fallow passed, as it should (advisory).
+- **The pull request showed BLOCKED,** but only because of the GitHub
+  Actions checks the ruleset requires. Vercel CI is not in the ruleset, so
+  on its own it would not have blocked the merge.
+- **Where Bun comes from:** the logs show the tasks run
+  `/vercel/jobs/.vercel-ci-runtime/node_modules/.bin/bun`, a Bun that
+  Vercel CI supplies itself (the repository's `packageManager` pins the
+  version it asks for). Tasks run in `/vercel/jobs/repo/`.
 
 Wall time counts only the tasks, not the install before them. Runs are
 billed per CPU-minute: three 2-CPU tasks of about 15 seconds each plus a
@@ -106,7 +140,10 @@ billed per CPU-minute: three 2-CPU tasks of about 15 seconds each plus a
 ## Findings
 
 - **Bun works with no configuration.** The docs do not list Bun in the
-  image, but the default install and the tasks both had it.
+  image, but Vercel CI supplies one from its own runtime (see the failure
+  test).
+- **It catches real failures, with the same errors as GitHub Actions**
+  (failure test above).
 - **The Vercel CLI cannot see repositories cloned through the exe.dev proxy**
   (above). Every repository on this VM has that remote.
 - **Runs can start late, and one push of two merges got one run for the
@@ -139,8 +176,8 @@ billed per CPU-minute: three 2-CPU tasks of about 15 seconds each plus a
 Keep both running until then, and add each notable run to "Results so far".
 Then choose one:
 
-1. **Adopt**: Vercel CI has never disagreed with GitHub Actions and has not
-   failed for its own reasons. Add "Vercel CI" to the `project-production`
+1. **Adopt**: Vercel CI has never disagreed with GitHub Actions (failures
+   included: see the failure test) and has not failed for its own reasons. Add "Vercel CI" to the `project-production`
    ruleset, check that the weekly deps-update auto-merge
    (`scripts/deps-update.ts`) waits for it, then remove the typecheck, biome
    and vitest jobs from `ci.yml`, keeping fallow there.
