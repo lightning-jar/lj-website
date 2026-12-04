@@ -38,7 +38,7 @@
 		"@unocss/extractor-svelte": "66.13.0",
 		"@unocss/preset-wind4": "66.13.0",
 		"@varlock/vite-integration": "1.5.6",
-		"@vercel/config": "0.14.1",
+		"@vercel/config": "0.15.1",
 		"@vitest/coverage-v8": "5.1.2",
 		"fallow": "3.50.0",
 		"happy-dom": "^21.0.4",
