@@ -309,6 +309,16 @@ const GH_REPO = "lightning-jar/lj-website";
 const BASE = "production";
 const GH_HOST = "github.int.exe.xyz";
 const BRANCH_PREFIX = "chore/deps-weekly-";
+
+/**
+ * Where ~/bin/agent-surface-audit writes its alert: ~/projects, beside the
+ * repositories, not inside this one. Until 2026-12-04 the guard in main()
+ * looked inside the repository, never found the file, and the update of
+ * 2026-12-01 ran with an alert up.
+ */
+export function agentSurfaceAlertPath(home: string = homedir()): string {
+	return join(home, "projects", "AGENT-SURFACE-CHANGED-ALERT.md");
+}
 const CI_WAIT_MS = 30 * 60_000;
 const CI_POLL_MS = 30_000;
 const COMMIT_FILES = ["package.json", "bun.lock", "biome.json"];
@@ -649,10 +659,11 @@ async function main() {
 	const baseRef =
 		dryRun && baseFlag !== -1 ? process.argv[baseFlag + 1] : `origin/${BASE}`;
 
-	if (existsSync(join(REPO, "AGENT-SURFACE-CHANGED-ALERT.md"))) {
+	const alert = agentSurfaceAlertPath();
+	if (existsSync(alert)) {
 		finish(
 			4,
-			"Weekly package update did not run: AGENT-SURFACE-CHANGED-ALERT.md exists in lj-website. Review the agent-surface change first.",
+			`Weekly package update did not run: ${alert} exists. Review the agent-surface change, then accept it with ~/bin/agent-surface-audit --accept.`,
 		);
 	}
 	if (!dryRun) guardNoOpenPr();

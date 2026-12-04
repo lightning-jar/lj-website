@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+	agentSurfaceAlertPath,
 	bumpBiomeSchema,
 	ciVerdict,
 	decide,
@@ -269,5 +270,13 @@ describe("deps update: the CI verdict that gates the merge", () => {
 				required,
 			),
 		).toEqual({ state: "pending", waitingOn: ["typecheck", "Vercel"] });
+	});
+});
+
+describe("agentSurfaceAlertPath", () => {
+	test("is the file the audit writes, beside the repositories", () => {
+		expect(agentSurfaceAlertPath("/home/someone")).toBe(
+			"/home/someone/projects/AGENT-SURFACE-CHANGED-ALERT.md",
+		);
 	});
 });
