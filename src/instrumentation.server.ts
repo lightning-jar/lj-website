@@ -30,6 +30,14 @@ Sentry.init({
 		genAI: { inputs: false, outputs: false },
 	},
 
+	// The MCP transport at /mcp answers a client that leaves out the Accept
+	// types it requires with a 406, and reports that refusal through its
+	// onerror hook. Sentry's MCP instrumentation records every onerror as an
+	// unhandled server error (LJ-WEBSITE-3J: 3 events on 2026-12-06). The
+	// client's request was wrong and the server answered correctly, so drop
+	// both variants of the message (POST and GET).
+	ignoreErrors: [/^Not Acceptable: Client must accept /],
+
 	// uncomment the line below to enable Spotlight (https://spotlightjs.com)
 	// spotlight: import.meta.env.DEV,
 });
