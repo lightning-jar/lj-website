@@ -263,9 +263,10 @@ can replace them. Turborepo (`turbo.json`, tasks tagged `ci`) runs the
 `ci.yml` and set `SKIP_VARLOCK=1` themselves. Run them locally with
 `bunx turbo run typecheck lint:ci test:ci`. Fallow stays on GitHub only (it
 needs the base branch and full history); builds stay on Vercel's normal
-deploy. GitHub Actions remains the required check: do not add Vercel CI to
-the ruleset, or remove `ci.yml`, until the pilot is judged (review around
-2026-12-16). **`docs/vercel-ci-pilot.md` has the setup, results, findings
+deploy. GitHub Actions remains the required check. Decided 2026-12-16: keep
+both (Vercel CI as a second signal, not a gate); do not add Vercel CI to
+the ruleset, or remove `ci.yml`, until adoption is revisited (triggers in
+the doc). **`docs/vercel-ci-pilot.md` has the setup, results, findings
 and the decision to make; add notable runs there.** `vercel ci` commands
 fail in this checkout (the proxy remote is not GitHub to the CLI); that
 document shows the workaround.

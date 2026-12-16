@@ -5,9 +5,10 @@ Lightning Jar repository on [Vercel CI](https://vercel.com/docs/ci) (beta).
 The question is whether it can replace GitHub Actions for the checks that
 run on every push and pull request. Set up in PR #17.
 
-**Status: running alongside GitHub Actions, not a required check.**
+**Status: decided 2026-12-16: keep both.** Vercel CI keeps running
+alongside GitHub Actions as a second signal, not a required check.
 `.github/workflows/ci.yml` and the `project-production` ruleset are
-unchanged. Review the pilot around **2026-12-16** (see "Deciding" below).
+unchanged. See "Decision (2026-12-16)" below for why, and when to revisit.
 
 ## What runs
 
@@ -95,6 +96,11 @@ On a pull request, the "Vercel CI" check links to the run, and
 | 2026-12-02 | `docs/vercel-ci-pilot` (PR #18) | `bf0bbe8` | passed | | |
 | 2026-12-02 | `production` and `dev` | `cd85616` | passed | | |
 | 2026-12-04 | `test/ci-failure-probe` (PR #19) | `b97c6e7` | **failed, as intended** | 13.9 s | 12.6 / 2.5 / 11.6 s, all failed |
+| 2026-12-04 | `docs/vercel-ci-failure-probe` (PR #20) | `e59c855` | passed | | |
+| 2026-12-04 | `production` and `dev` | `9efe20f` | passed | | |
+| 2026-12-04 | `chore/deps-2026-12-04` (PR #21) | `6f9486a`, `509c10f` | passed | | |
+| 2026-12-04 | `production` and `dev` | `c7c01c6` | passed | | |
+| 2026-12-07 | `production` and `dev` | `25e89f6` | passed | | |
 
 The same results as GitHub Actions: svelte-check 0 errors and 0 warnings,
 Biome 420 files with no errors, Vitest 447 passed and 1 skipped (the
@@ -188,6 +194,35 @@ Then choose one:
    scripts, `.turbo` in `.gitignore`, this document and the pilot paragraph
    in `CLAUDE.md`, in one pull request.
 
-Other repositories are candidates only after this one is decided. Scheduled
+## Decision (2026-12-16): keep both
+
+Kevin chose option 2. Evidence at the review, from `vercel ci list
+--all-branches` matched against the `ci.yml` runs for the same commit and
+branch:
+
+- **Agreement: 11 of 11 commits** checked by both, including the failure
+  test. Vercel CI never disagreed with GitHub Actions.
+- **No failures or stalls of its own.** Every run succeeded on its first
+  attempt. The only quirk is the 2026-12-02 double-merge one in "Findings"
+  (one run skipped for the wrong commit, the right one 3 minutes late).
+- **Cost:** 17 runs in total, about $0.20 to $0.35 by the per-run estimate
+  above (not a billed figure).
+- **But the sample is thin:** 12 commits over about five active days.
+  Nothing was pushed after 2026-12-07, so the second week produced no runs
+  (the two weekly deps-updates found nothing past the cooldown).
+
+Why not adopt: GitHub Actions cannot go away regardless (fallow, scheduled
+jobs, releases and npm publishing stay there), so adopting only moves three
+fast checks onto a beta, on a small sample. The outage resilience that
+prompted the pilot already comes from keeping both; Vercel CI reported on
+PR #17 during the 2026-12-02 outage without being a gate. The cost is
+negligible.
+
+**Revisit adoption when any of these happens:** Vercel CI leaves beta;
+about 50 more commits have run through it (keep recording notable runs in
+"Results so far"); or someone tests a task that waits for the preview
+deployment, so `test:a11y` could run there (see "Open questions").
+
+Other repositories are candidates only after adoption is decided here. Scheduled
 jobs, releases and npm publishing cannot move: Vercel CI has no schedule,
 manual or tag trigger.
